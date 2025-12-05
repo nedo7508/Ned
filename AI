@@ -1,0 +1,634 @@
+структура на проекта
+
+основни файлове (код)
+
+README (инсталация, Docker, добавяне на тулове, роли, агенти.
+1️⃣ Структура на проекта
+
+Папка, например ai-tools-platform, и вътре направи следната структура:
+
+ai-tools-platform/
+  README.md
+  package.json
+  .env.example
+  Dockerfile
+  docker-compose.yml
+  src/
+    app.js
+    config/
+      db.js
+    middleware/
+      auth.js
+      roles.js
+    models/
+      User.js
+      Tool.js
+      Category.js
+      Comment.js
+    routes/
+      auth.js
+      tools.js
+      categories.js
+      admin.js
+      agents.js
+
+
+---
+
+2️⃣ package.json
+
+{
+  "name": "ai-tools-platform",
+  "version": "1.0.0",
+  "description": "AI Tools Management Platform (Node.js + Express + MongoDB)",
+  "main": "src/app.js",
+  "scripts": {
+    "dev": "nodemon src/app.js",
+    "start": "node src/app.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.0",
+    "express": "^4.19.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.3.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}
+
+
+---
+
+3️⃣ .env.example
+
+PORT=5000
+MONGO_URI=mongodb://mongo:27017/ai_tools_platform
+
+JWT_SECRET=super-secret-key
+JWT_EXPIRES_IN=1d
+
+TELEGRAM_BOT_TOKEN=your-telegram-bot-token
+TELEGRAM_BOT_NAME=YourBotName
+
+Когато стартираш проекта, копираш .env.example → .env и попълваш реалните стойности.
+
+
+---
+
+4️⃣ Mongo конфигурация – src/config/db.js
+
+const mongoose = require('mongoose');
+
+async function connectDB() {
+  const uri = process.env.MONGO_URI;
+  if (!uri) {
+    throw new Error('MONGO_URI not set');
+  }
+
+  await mongoose.connect(uri);
+  console.log('✅ Connected to MongoDB');
+}
+
+module.exports = connectDB;
+
+
+---
+
+5️⃣ Основен сървър – src/app.js
+
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const connectDB = require('./config/db');
+
+const authRoutes = require('./routes/auth');
+const toolsRoutes = require('./routes/tools');
+const categoriesRoutes = require('./routes/categories');
+const adminRoutes = require('./routes/admin');
+const agentsRoutes = require('./routes/agents');
+
+const app = express();
+
+app.use(cors());
+app.use(express.json());
+
+app.get('/', (req, res) => {
+  res.json({ status: 'ok', message: 'AI Tools Platform API' });
+});
+
+app.use('/api/auth', authRoutes);
+app.use('/api/tools', toolsRoutes);
+app.use('/api/categories', categoriesRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/agents', agentsRoutes);
+
+const PORT = process.env.PORT || 5000;
+
+connectDB()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`🚀 Server running on port ${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('❌ DB connection error', err);
+    process.exit(1);
+  });
+
+
+---
+
+6️⃣ Модели
+
+6.1 User – src/models/User.js
+
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+
+const userSchema = new mongoose.Schema(
+  {
+    email: { type: String, required: true, unique: true },
+    passwordHash: { type: String, required: true },
+    role: {
+      type: String,
+      enum: ['viewer', 'editor', 'admin'],
+      default: 'viewer'
+    },
+    telegramChatId: { type: String, default: null },
+    isTwoFAEnabled: { type: Boolean, default: false }
+  },
+  { timestamps: true }
+);
+
+userSchema.methods.comparePassword = function (password) {
+  return bcrypt.compare(password, this.passwordHash);
+};
+
+const User = mongoose.model('User', userSchema);
+module.exports = User;
+
+6.2 Category – src/models/Category.js
+
+const mongoose = require('mongoose');
+
+const categorySchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true },
+    slug: { type: String, required: true, unique: true },
+    description: { type: String }
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('Category', categorySchema);
+
+6.3 Tool – src/models/Tool.js
+
+const mongoose = require('mongoose');
+
+const toolSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true },
+    endpoint: { type: String, required: true },
+    description: { type: String },
+    category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category' },
+    tags: [{ type: String }],
+    status: {
+      type: String,
+      enum: ['active', 'inactive', 'draft'],
+      default: 'active'
+    },
+    config: {
+      type: Object,
+      default: {}
+    },
+    avgRating: { type: Number, default: 0 },
+    ratingsCount: { type: Number, default: 0 }
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('Tool', toolSchema);
+
+6.4 Comment + Rating – src/models/Comment.js
+
+const mongoose = require('mongoose');
+
+const commentSchema = new mongoose.Schema(
+  {
+    tool: { type: mongoose.Schema.Types.ObjectId, ref: 'Tool', required: true },
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    text: { type: String, required: true },
+    rating: { type: Number, min: 1, max: 5, required: true }
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('Comment', commentSchema);
+
+
+---
+
+7️⃣ Middleware за auth & роли
+
+7.1 src/middleware/auth.js
+
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+async function auth(req, res, next) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'No token' });
+  }
+
+  const token = header.split(' ')[1];
+
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findById(payload.sub);
+    if (!user) return res.status(401).json({ message: 'Invalid user' });
+
+    req.user = user;
+    next();
+  } catch (err) {
+    return res.status(401).json({ message: 'Invalid token' });
+  }
+}
+
+module.exports = auth;
+
+7.2 src/middleware/roles.js
+
+function requireRole(roles = []) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Not authenticated' });
+    }
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    next();
+  };
+}
+
+module.exports = { requireRole };
+
+
+---
+
+8️⃣ Примерни routes
+
+8.1 Auth – src/routes/auth.js (много опростен)
+
+const router = require('express').Router();
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+
+// Регистрация
+router.post('/register', async (req, res) => {
+  try {
+    const { email, password, role } = req.body;
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = await User.create({ email, passwordHash, role });
+    res.status(201).json({ id: user._id, email: user.email, role: user.role });
+  } catch (err) {
+    res.status(400).json({ message: 'Registration failed', error: err.message });
+  }
+});
+
+// Логин
+router.post('/login', async (req, res) => {
+  const { email, password } = req.body;
+  const user = await User.findOne({ email });
+  if (!user || !(await user.comparePassword(password))) {
+    return res.status(401).json({ message: 'Invalid credentials' });
+  }
+
+  // TODO: тук може да добавиш Telegram 2FA стъпка
+
+  const token = jwt.sign(
+    { sub: user._id, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '1d' }
+  );
+
+  res.json({ token, user: { id: user._id, email: user.email, role: user.role } });
+});
+
+module.exports = router;
+
+8.2 Tools – src/routes/tools.js
+
+const router = require('express').Router();
+const auth = require('../middleware/auth');
+const { requireRole } = require('../middleware/roles');
+const Tool = require('../models/Tool');
+const Comment = require('../models/Comment');
+
+// List tools
+router.get('/', async (req, res) => {
+  const tools = await Tool.find().populate('category');
+  res.json(tools);
+});
+
+// Create tool (admin/editor)
+router.post('/', auth, requireRole(['admin', 'editor']), async (req, res) => {
+  try {
+    const tool = await Tool.create(req.body);
+    res.status(201).json(tool);
+  } catch (err) {
+    res.status(400).json({ message: 'Create tool failed', error: err.message });
+  }
+});
+
+// Add comment + rating
+router.post('/:id/comments', auth, async (req, res) => {
+  const { text, rating } = req.body;
+  try {
+    const tool = await Tool.findById(req.params.id);
+    if (!tool) return res.status(404).json({ message: 'Tool not found' });
+
+    const comment = await Comment.create({
+      tool: tool._id,
+      user: req.user._id,
+      text,
+      rating
+    });
+
+    // update avg rating
+    const comments = await Comment.find({ tool: tool._id });
+    const sum = comments.reduce((acc, c) => acc + c.rating, 0);
+    tool.avgRating = sum / comments.length;
+    tool.ratingsCount = comments.length;
+    await tool.save();
+
+    res.status(201).json(comment);
+  } catch (err) {
+    res.status(400).json({ message: 'Add comment failed', error: err.message });
+  }
+});
+
+module.exports = router;
+
+(Категориите и админ рутите могат да са подобни – CRUD + защита с роли.)
+
+
+---
+
+9️⃣ Docker файлове
+
+Dockerfile
+
+FROM node:20-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install --only=production
+
+COPY . .
+
+ENV NODE_ENV=production
+
+CMD ["node", "src/app.js"]
+
+docker-compose.yml
+
+version: "3.9"
+
+services:
+  mongo:
+    image: mongo:7
+    restart: always
+    container_name: ai-tools-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  api:
+    build: .
+    restart: always
+    container_name: ai-tools-api
+    env_file:
+      - .env
+    depends_on:
+      - mongo
+    ports:
+      - "5000:5000"
+
+volumes:
+  mongo_data:
+
+
+---
+
+🔟 README.md (готов за копиране)
+
+# 🧠 AI Tools Platform (Node.js + Express + MongoDB)
+
+Платформа за управление на AI инструменти, категории, роли и админ функционалност.  
+Проектът е изграден с фокус върху **сигурност, разширяемост и добра документация**, за да може лесно да се използва от бъдещи девелопъри и AI агенти.
+
+---
+
+## 🚀 Основни функционалности
+
+- 🔐 Вход с JWT (възможност за Telegram 2FA)
+- 👥 Ролева система: `admin`, `editor`, `viewer`
+- 🧩 Управление на AI инструменти (tools)
+- 🗂 Категории за инструменти
+- ⭐ Коментари и рейтинг на инструменти
+- ⚙️ Подготвен за Docker
+- 🤖 Документация за AI агенти + стартови промптове
+
+---
+
+## 📦 Инсталация (локално)
+
+```bash
+git clone <YOUR_REPO_URL>
+cd ai-tools-platform
+npm install
+
+.env файл, базиран на .env.example:
+
+cp .env.example .env
+# попълни MONGO_URI, JWT_SECRET и др.
+
+Стартирай:
+
+npm run dev
+
+API по подразбиране: http://localhost:5000
+
+
+---
+
+🐳 Стартиране с Docker
+
+docker-compose up --build
+
+API: http://localhost:5000
+
+MongoDB: mongodb://localhost:27017/ai_tools_platform
+
+
+
+---
+
+🧩 Как се добавят AI инструменти
+
+Чрез API:
+
+POST /api/tools
+
+{
+  "name": "Image Upscaler",
+  "endpoint": "https://api.example.com/upscale",
+  "description": "Enhances image resolution",
+  "category": "<categoryId>",
+  "tags": ["image", "enhancement"]
+}
+
+Логика:
+
+Инструментите се свързват с категория (Category).
+
+Конфигурациите (модел, temperature, др.) могат да се сложат в config полето (JSON).
+
+
+
+---
+
+🔐 Ролева система и права
+
+Ролите са:
+
+viewer – може да вижда инструменти и категории
+
+editor – може да създава и редактира инструменти
+
+admin – пълен достъп (управление на потребители, роли, настройки)
+
+
+Проверки:
+
+backend middleware auth.js → проверява JWT
+
+middleware roles.js → проверява дали ролята има право за дадения маршрут
+
+
+Пример:
+
+router.post('/', auth, requireRole(['admin', 'editor']), createToolHandler);
+
+
+---
+
+🤖 AI агенти – документация
+
+AI агентът може да използва тази платформа, за да:
+
+1. Извлича наличните AI инструменти:
+
+GET /api/tools
+
+
+
+2. Избира подходящ инструмент според:
+
+категория
+
+тагове
+
+рейтинг
+
+
+
+3. Изпраща заявка към tool.endpoint с необходимия payload.
+
+
+
+Минимален формат на Tool за агент:
+
+{
+  "name": "TranslateText",
+  "endpoint": "https://api.example.com/translate",
+  "description": "Translates text to another language",
+  "category": "NLP",
+  "tags": ["text", "translate"]
+}
+
+
+---
+
+🧠 Стартови промптове за Dev/QA агенти
+
+Dev Agent Prompt
+
+> Ти си Dev Agent в проект "AI Tools Platform".
+Имаш Node.js + Express + MongoDB бекенд.
+Твоята задача е да добавяш нови AI инструменти, категории и функционалности, като спазваш съществуващата архитектура и README документацията.
+Преди да правиш промени, анализирай модела Tool, API маршрути и ролева система.
+
+
+
+QA Agent Prompt
+
+> Ти си QA Agent за "AI Tools Platform".
+Тествай:
+
+вход и ролева система
+
+създаване/редактиране на инструменти
+
+права (admin/editor/viewer)
+
+коментари и рейтинги
+
+
+Създай реалистични сценарии и очаквани резултати.
+
+
+
+
+---
+
+⭐ Коментари и рейтинг (Бонус функционалност)
+
+Модел: Comment с text + rating (1–5)
+
+API:
+
+POST /api/tools/:id/comments – добавя коментар
+
+(по избор) GET /api/tools/:id/comments – връща всички коментари
+
+
+При всяка промяна на коментарите се пресмята:
+
+avgRating
+
+ratingsCount в модела Tool
+
+
+Работещо Node.js + Express + MongoDB приложение
+
+Поддържа Docker
+
+Има ролев модел, инструменти, категории, коментари и рейтинг
+
+Документация за стартиране и за AI агенти
+
+
+---
+
+Ако искаш, в следващо съобщение мога да ти:
+
+- донапиша още route-ове (categories/admin/agents),
